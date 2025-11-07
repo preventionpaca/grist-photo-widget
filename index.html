@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Vignettes photo – Grist (hébergé)</title>
+<style>
+  :root{--bg:#f7f9fc;--fg:#1b2a4a;--muted:#6d7f99;--card:#fff;--line:#e3e8f3;--accent:#3f72af;}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+  .app{display:grid;grid-template-columns:320px 1fr;gap:14px;padding:14px;box-sizing:border-box;height:100%}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 20px rgba(0,0,0,.06);overflow:hidden;display:flex;flex-direction:column}
+
+  .left header{padding:10px 12px;border-bottom:1px solid var(--line);font-weight:600}
+  .inputs{padding:10px 12px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:8px 8px;align-items:center}
+  .inputs .field{grid-column:1 / span 1}
+  .inputs label{font-size:12px;color:var(--muted)}
+  .inputs input{width:100%;padding:6px 8px;border:1px solid #ccd6e6;border-radius:10px;background:#fff}
+  .inputs button{padding:6px 10px;border:1px solid #ccd6e6;border-radius:10px;background:#fff;cursor:pointer}
+  .inputs button:hover{background:#f2f6fb}
+
+  .list{padding:8px;overflow:auto;flex:1}
+  .item{display:block;width:100%;text-align:left;border:1px solid #d5dfef;background:#fff;border-radius:10px;padding:8px 10px;margin:6px 0;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item.active{outline:2px solid var(--accent)}
+  .meta{padding:8px 10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+
+  .right{padding:14px;display:flex;flex-direction:column;min-width:0}
+  .thumb{flex:1;min-height:280px;background:#eef2f7;border:1px solid #dde4ee;border-radius:12px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .thumb img{max-width:100%;max-height:100%;object-fit:contain}
+  .placeholder{color:#9aa8bd;text-align:center;padding:10px}
+  .controls{display:flex;align-items:center;justify-content:space-between;margin-top:10px;gap:10px}
+  .controls .nav button{padding:6px 10px;border:1px solid #ccd6e6;border-radius:10px;background:#fff;cursor:pointer}
+  .controls .nav button:hover{background:#f2f6fb}
+  .status{font-size:12px;color:#b00020;white-space:pre-wrap;margin-top:8px}
+  .dim{color:#9aa8bd}
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="panel left">
+    <header>Équipements</header>
+    <div class="inputs">
+      <div class="field">
+        <label for="tableId">Table (laisser vide = table liée)</label>
+        <input id="tableId" placeholder="ex : Liste_des_equipements" />
+      </div>
+      <button id="useLinked">Prendre la table liée</button>
+
+      <div class="field">
+        <label for="photoCol">Colonne photo (PJ)</label>
+        <input id="photoCol" value="Photo" placeholder="ex : Photo" />
+      </div>
+      <button id="reload">Recharger</button>
+
+      <div class="field">
+        <label for="labelCol">Colonne libellé (optionnel)</label>
+        <input id="labelCol" placeholder="ex : Equipements_ou_produits" />
+      </div>
+      <button id="apiok">API OK ?</button>
+    </div>
+
+    <div id="list" class="list"></div>
+    <div class="meta">
+      <span id="metaLeft">0 ligne(s)</span>
+      <span id="metaRight" class="dim">photo: ? • libellé: ?</span>
+    </div>
+  </section>
+
+  <section class="panel right">
+    <div id="thumb" class="thumb"><div class="placeholder">Aucune donnée.</div></div>
+    <div class="controls">
+      <div class="nav">
+        <button id="prev">◀</button>
+        <button id="next">▶</button>
+      </div>
+      <div>
+        Aller à :
+        <input id="goto" type="number" min="1" value="1" style="width:70px"> <span id="of">/ 0</span>
+      </div>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const els = {
+  tableId:   $('#tableId'),
+  photoCol:  $('#photoCol'),
+  labelCol:  $('#labelCol'),
+  useLinked: $('#useLinked'),
+  reload:    $('#reload'),
+  apiok:     $('#apiok'),
+  list:      $('#list'),
+  thumb:     $('#thumb'),
+  metaLeft:  $('#metaLeft'),
+  metaRight: $('#metaRight'),
+  prev:      $('#prev'),
+  next:      $('#next'),
+  goto:      $('#goto'),
+  of:        $('#of'),
+  status:    $('#status'),
+};
+
+let rows = [];
+let order = [];
+let pos = 0;
+
+function setStatus(msg='', isError=false){
+  els.status.textContent = msg;
+  els.status.style.color = isError ? '#b00020' : '#6d7f99';
+}
+
+function labelFor(row){
+  const explicit = (els.labelCol.value||'').trim();
+  if (explicit && row.hasOwnProperty(explicit)) {
+    const v = row[explicit];
+    if (v != null && String(v).trim() !== '') return String(v);
+  }
+  const keys = ['Equipements_ou_produits','Équipements','Equipement','Nom','Libellé','Libelle','Titre','Description'];
+  for (const k of keys){
+    if (row[k] != null && String(row[k]).trim() !== '') return String(row[k]);
+  }
+  return 'Ligne ' + (row.id ?? '?');
+}
+
+function normAttachment(v){
+  if (v == null) return null;
+  if (Array.isArray(v)) {
+    if (!v.length) return null;
+    const x = v[0];
+    return (typeof x === 'number') ? x : (x && typeof x === 'object' ? x.id ?? null : null);
+  }
+  if (typeof v === 'number') return v;
+  if (typeof v === 'object')   return v.id ?? null;
+  return null;
+}
+
+function renderList(){
+  els.list.innerHTML = '';
+  order = rows.map((_,i)=>i);
+  els.metaLeft.textContent = `${order.length} ligne(s)`;
+  els.of.textContent = `/ ${order.length}`;
+  els.metaRight.textContent = `photo: ${els.photoCol.value||'?'} • libellé: ${els.labelCol.value||'?'}`;
+  if (!order.length){
+    els.list.innerHTML = '<div class="item" style="opacity:.6;cursor:default">Aucune ligne</div>';
+    els.thumb.innerHTML = '<div class="placeholder">Aucune donnée.</div>';
+    return;
+  }
+  order.forEach((ri,idx)=>{
+    const b = document.createElement('button');
+    b.className = 'item';
+    b.textContent = labelFor(rows[ri]);
+    b.onclick = ()=> select(idx);
+    els.list.appendChild(b);
+  });
+  select(0);
+}
+
+function setActive(){
+  const items = els.list.querySelectorAll('.item');
+  items.forEach((el,idx)=> el.classList.toggle('active', idx===pos));
+}
+
+function select(newPos){
+  if (!order.length) return;
+  pos = Math.max(0, Math.min(newPos, order.length-1));
+  els.goto.value = String(pos+1);
+  setActive();
+  renderImage(order[pos]);
+}
+
+async function getAttachmentUrl(attId){
+  // API fournie par Grist au widget hébergé (postMessage)
+  if (grist?.docApi?.getAttachmentUrl) {
+    return await grist.docApi.getAttachmentUrl(attId);
+  }
+  if (typeof grist?.getAttachmentUrl === 'function') {
+    return grist.getAttachmentUrl(attId);
+  }
+  throw new Error('API attachment indisponible (pense à cocher « Include API » dans Grist).');
+}
+
+async function renderImage(rowIndex){
+  const row = rows[rowIndex];
+  if (!row){ els.thumb.innerHTML = '<div class="placeholder">Aucune donnée.</div>'; return; }
+
+  const col = (els.photoCol.value || '').trim() || 'Photo';
+  const attId = normAttachment(row[col]);
+
+  if (!attId){
+    els.thumb.innerHTML = `<div class="placeholder">Aucune image trouvée dans « ${col} ».</div>`;
+    return;
+  }
+
+  try{
+    const url = await getAttachmentUrl(attId);
+    const img = new Image();
+    img.alt = 'photo';
+    img.onload = ()=>{ els.thumb.innerHTML = ''; els.thumb.appendChild(img); setStatus(''); };
+    img.onerror = ()=>{ els.thumb.innerHTML = '<div class="placeholder">Erreur chargement image.</div>'; setStatus('Chargement image: échec', true); };
+    img.src = url;
+  }catch(e){
+    els.thumb.innerHTML = '<div class="placeholder">Erreur chargement image.</div>';
+    setStatus(`URL PJ KO : ${e}`, true);
+  }
+}
+
+/* ----------- Chargement des données ----------- */
+function mapFromFetchTable(t){
+  const cols = Object.keys(t.columns||{});
+  const len  = cols.length ? (t.columns[cols[0]]||[]).length : 0;
+  const out = [];
+  for (let r=0;r<len;r++){
+    const o={};
+    for (const c of cols){ o[c] = t.columns[c][r]; }
+    if (o.id == null) o.id = t.id ? t.id[r] : (o.ID ?? o.Id ?? null);
+    out.push(o);
+  }
+  return out;
+}
+
+function mapFromSelected(sel){
+  try{
+    const mapped = grist.mapColumnNames(sel);
+    if (Array.isArray(mapped)) return mapped;
+    if (mapped && typeof mapped === 'object') return Object.values(mapped);
+  }catch(_){}
+  const colIds = Array.isArray(sel?.colIds) ? sel.colIds : (sel?.columns ? Object.keys(sel.columns) : []);
+  const data   = Array.isArray(sel?.data)   ? sel.data   : (Array.isArray(sel?.tableData) ? sel.tableData : []);
+  return data.map(arr=>{
+    const o={};
+    for (let i=0;i<colIds.length;i++) o[colIds[i]] = arr[i];
+    if (o.id==null) o.id=o.ID??o.Id??null;
+    return o;
+  });
+}
+
+async function load(){
+  setStatus('Chargement…');
+  els.thumb.innerHTML = '<div class="placeholder">Chargement…</div>';
+  try{
+    const wantedTable = (els.tableId.value||'').trim();
+    if (wantedTable){
+      const t = await grist.docApi.fetchTable(wantedTable);
+      rows = mapFromFetchTable(t);
+    }else{
+      const sel = await grist.docApi.fetchSelectedTable();
+      rows = mapFromSelected(sel);
+      if (!els.tableId.value && sel && sel.tableId) els.tableId.value = sel.tableId;
+    }
+    renderList();
+    setStatus('API: OK • mode hébergé');
+  }catch(e){
+    rows=[]; renderList();
+    setStatus('Erreur chargement données : '+e, true);
+  }
+}
+
+/* ----------- Événements ----------- */
+els.prev.onclick = ()=> select(pos-1);
+els.next.onclick = ()=> select(pos+1);
+els.goto.onchange = ()=> { const v=parseInt(els.goto.value,10); if(!isNaN(v)) select(v-1); };
+els.reload.onclick = load;
+els.useLinked.onclick = async ()=>{
+  try{
+    const sel = await grist.docApi.fetchSelectedTable();
+    els.tableId.value = sel?.tableId || '';
+    await load();
+  }catch(e){ setStatus('Impossible de lire la table liée : '+e, true); }
+};
+els.apiok.onclick = ()=>{
+  const ok = !!(window.grist && grist.docApi);
+  setStatus(ok ? 'API OK ✔︎' : 'API KO ✗ (coche « Include API » dans Grist)', !ok);
+};
+
+/* ----------- Boot ----------- */
+window.addEventListener('error', e=> setStatus(String(e?.message||e), true));
+window.addEventListener('unhandledrejection', e=> setStatus('Promise: '+String(e?.reason||e), true));
+
+grist.ready({ requiredAccess: 'read table' });
+
+grist.on('message', (m)=>{
+  if (m && (m.type==='selectionChanged' || m.tableId || m.type==='cursorPos')) load();
+});
+
+load();
+</script>
+</body>
+</html>
